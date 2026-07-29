@@ -57,7 +57,7 @@ class GitHubClient:
     def _cache_key(self, url: str, params: dict) -> str:
         return f"{url}?{urlencode(sorted(params.items()))}"
 
-    def get_json(self, url: str, params: dict) -> dict:
+    def get_json(self, url: str, params: dict) -> dict | list:
         """GET com: cache condicional via ETag (FR-008, research.md §3), espera
         deterministica no limite primario, e backoff exponencial com teto no
         limite secundario (research.md §2)."""
@@ -112,6 +112,36 @@ class GitHubClient:
             if etag and self._conn:
                 save_cached_response(self._conn, cache_key, etag, body)
             return body
+
+
+def get_repo(client: GitHubClient, owner: str, name: str) -> dict:
+    """Detalhe completo do repositorio (fork/parent/default_branch), 002-triagem
+    research.md §2. Ao contrario da Search API, este endpoint devolve ETag
+    (research.md §5 de 002) — cache condicional funciona de verdade aqui."""
+    return client.get_json(f"{API_BASE}/repos/{owner}/{name}", {})
+
+
+def get_root_contents(client: GitHubClient, owner: str, name: str) -> list[dict]:
+    """Lista a raiz do repositorio (nome, tipo, download_url) — resolve ao mesmo
+    tempo "existe README?" e o ponto de partida do enriquecimento (research.md §1
+    de 002-triagem). download_url ja aponta para raw.githubusercontent.com."""
+    body = client.get_json(f"{API_BASE}/repos/{owner}/{name}/contents", {})
+    return body if isinstance(body, list) else []
+
+
+def compare_commits(client: GitHubClient, owner: str, name: str, basehead: str) -> dict:
+    """Compara duas refs, formato 'OWNER:BASE...OWNER:HEAD' (research.md §2 de
+    002-triagem) — usado para checar se um fork tem commits proprios (`ahead_by`)."""
+    return client.get_json(f"{API_BASE}/repos/{owner}/{name}/compare/{basehead}", {})
+
+
+def fetch_raw(client: GitHubClient, download_url: str) -> str:
+    """Baixa o conteudo de um arquivo via raw.githubusercontent.com (nunca clona,
+    FR-010 de 002-triagem). Este host nao expoe headers de rate limit — tratamento
+    defensivo sem assumir ausencia de limite (research.md §4 de 002-triagem)."""
+    resp = client.session.get(download_url, timeout=15)
+    resp.raise_for_status()
+    return resp.text
 
 
 def _to_topic_slug(term: str) -> str:

@@ -212,6 +212,7 @@ src/radar/
   collect.py           CLI (`python -m radar.collect`) — etapas 1–2 (feature 001-coleta-github)
   filters.py           heurísticas baratas (etapa 3)
   enrich.py            README, LICENSE, manifesto
+  triage.py            CLI (`python -m radar.triage`) — etapas 3–4 (feature 002-triagem)
   classify.py          LLM: repositório → capacidade
   score.py             rubrica da seção 3
   store.py             SQLite
@@ -270,13 +271,22 @@ collection_runs(id, capability_slug, started_at, finished_at,
 
 http_cache(cache_key, etag, response_json, cached_at)
 
+screening_results(repo_id, status, reason, screened_at,
+                   pushed_at_snapshot, archived_snapshot, license_snapshot)
+
+enriched_content(repo_id, readme_present, readme_text,
+                  license_present, license_text,
+                  manifest_filename, manifest_present, manifest_text, enriched_at)
+
 evaluations(id, repo_id, capability_slug, decision, reason,
             tech_notes, business_notes, blockers, evaluated_at, expires_at)
 ```
 
-`decision` ∈ `adotar` | `observar` | `rejeitar`. `collection_runs.status` ∈ `ok` | `falhou`. Datas em **ISO-8601 UTC** (`2026-07-28T14:30:00Z`).
+`decision` ∈ `adotar` | `observar` | `rejeitar`. `collection_runs.status` ∈ `ok` | `falhou`. `screening_results.status` ∈ `sobrevivente` | `descartado`. Datas em **ISO-8601 UTC** (`2026-07-28T14:30:00Z`).
 
-**`repo_capabilities`, `collection_runs` e `http_cache`** foram adicionadas durante a implementação da feature `001-coleta-github` (2026-07-28) — não estavam neste documento na primeira versão, que só previa `repos` e `evaluations`. Detalhe e motivo de cada uma em `specs/001-coleta-github/data-model.md`. Achado relevante sobre `http_cache`: a Search API do GitHub não devolve `ETag` (`Cache-Control: no-cache`), então essa tabela fica **inerte** para chamadas de busca — permanece como infraestrutura genérica para endpoints futuros que suportem cache condicional (ex.: `GET /repos/{owner}/{repo}` no enriquecimento, feature `002-triagem`).
+**`repo_capabilities`, `collection_runs` e `http_cache`** foram adicionadas durante a implementação da feature `001-coleta-github` (2026-07-28) — não estavam neste documento na primeira versão, que só previa `repos` e `evaluations`. Detalhe e motivo de cada uma em `specs/001-coleta-github/data-model.md`. Achado relevante sobre `http_cache` naquela feature: a Search API do GitHub não devolve `ETag` (`Cache-Control: no-cache`), então a tabela ficou **inerte** para chamadas de busca.
+
+**`screening_results` e `enriched_content`** foram adicionadas durante a implementação da feature `002-triagem` (2026-07-29) — detalhe e motivo em `specs/002-triagem/data-model.md`. Essa feature é justamente o endpoint futuro que a nota acima previa: `GET /repos/{owner}/{repo}` devolve `ETag`, então `http_cache` deixou de ser inerte — cache condicional funciona de verdade a partir daqui. `screening_results.reason` é um enum fechado em `snake_case`: `arquivado` | `sem_atividade_recente` | `licenca_incompativel` | `sem_readme` | `fork_sem_contribuicao_propria` (`NULL` quando `status = 'sobrevivente'`).
 
 ### Ficha de repositório (`docs/repos/*.md`)
 
