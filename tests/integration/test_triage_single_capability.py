@@ -69,7 +69,13 @@ def test_each_discard_criterion_and_a_survivor(tmp_path, monkeypatch):
     responses.add(
         responses.GET,
         "https://api.github.com/repos/acme/no-readme-repo/contents",
-        json=[{"name": "setup.py", "type": "file", "download_url": "https://raw.githubusercontent.com/acme/no-readme-repo/main/setup.py"}],
+        json=[
+            {
+                "name": "setup.py",
+                "type": "file",
+                "download_url": "https://raw.githubusercontent.com/acme/no-readme-repo/main/setup.py",
+            }
+        ],
         status=200,
     )
 
@@ -101,7 +107,13 @@ def test_each_discard_criterion_and_a_survivor(tmp_path, monkeypatch):
     responses.add(
         responses.GET,
         "https://api.github.com/repos/acme/clean-repo/contents",
-        json=[{"name": "README.md", "type": "file", "download_url": "https://raw.githubusercontent.com/acme/clean-repo/main/README.md"}],
+        json=[
+            {
+                "name": "README.md",
+                "type": "file",
+                "download_url": "https://raw.githubusercontent.com/acme/clean-repo/main/README.md",
+            }
+        ],
         status=200,
     )
     responses.add(

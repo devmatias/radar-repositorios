@@ -106,6 +106,4 @@ def test_survivor_gets_enriched_with_explicit_absence(tmp_path, monkeypatch):
     # registradas em `responses` sao api.github.com (detalhe+contents) e
     # raw.githubusercontent.com (README) — nunca um endpoint de clone/tarball.
     called_urls = {call.request.url.split("?")[0] for call in responses.calls}
-    assert all(
-        "codeload.github.com" not in url and not url.endswith(".git") for url in called_urls
-    )
+    assert all("codeload.github.com" not in url and not url.endswith(".git") for url in called_urls)

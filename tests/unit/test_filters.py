@@ -104,7 +104,13 @@ def test_fork_with_incomplete_parent_info_is_not_discarded(monkeypatch):
     responses.add(
         responses.GET,
         f"https://api.github.com/repos/acme/{repo.name}/contents",
-        json=[{"name": "README.md", "type": "file", "download_url": "https://raw.githubusercontent.com/x/README.md"}],
+        json=[
+            {
+                "name": "README.md",
+                "type": "file",
+                "download_url": "https://raw.githubusercontent.com/x/README.md",
+            }
+        ],
         status=200,
     )
 
@@ -138,7 +144,13 @@ def test_fork_with_failing_compare_is_not_discarded(monkeypatch):
     responses.add(
         responses.GET,
         f"https://api.github.com/repos/acme/{repo.name}/contents",
-        json=[{"name": "README.md", "type": "file", "download_url": "https://raw.githubusercontent.com/x/README.md"}],
+        json=[
+            {
+                "name": "README.md",
+                "type": "file",
+                "download_url": "https://raw.githubusercontent.com/x/README.md",
+            }
+        ],
         status=200,
     )
 

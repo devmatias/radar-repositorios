@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 SCHEMA = """
@@ -76,7 +76,26 @@ CREATE TABLE IF NOT EXISTS enriched_content (
     manifest_text TEXT,
     enriched_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS evaluations (
+    id INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL REFERENCES repos(id),
+    capability_slug TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK(decision IN ('adotar', 'observar', 'rejeitar')),
+    reason TEXT NOT NULL,
+    tech_notes TEXT,
+    business_notes TEXT,
+    blockers TEXT,
+    evaluated_at TEXT NOT NULL,
+    expires_at TEXT,
+    pushed_at_snapshot TEXT,
+    archived_snapshot BOOLEAN,
+    license_snapshot TEXT
+);
 """
+# evaluations e append-only (003-avaliacao): id autoincremento, sem UNIQUE(repo_id,
+# capability_slug) de proposito -- cada reavaliacao insere uma linha nova, nunca sobrescreve, para
+# preservar historico (calibracao, Principio V). Ver data-model.md daquela feature.
 # Nota: http_cache nao esta em data-model.md de 001 — adicionada durante a
 # implementacao de US3 daquela feature para viabilizar cache condicional
 # persistente entre execucoes (FR-008, research.md §3 de 001). screening_results
@@ -382,6 +401,42 @@ def get_repos_for_triage(
     return [(row[0], RepoMetadata(*row[1:])) for row in rows]
 
 
+def get_survivors(
+    conn: sqlite3.Connection, capability_slug: str | None = None
+) -> list[tuple[int, RepoMetadata, EnrichedContent | None]]:
+    """Repositórios sobreviventes da triagem (002-triagem), com o conteúdo enriquecido
+    correspondente, para a capacidade indicada ou para todos quando `None`. `screening_results`
+    é uma linha por repositório (não por par repo+capacidade) — o filtro de capacidade vem só de
+    `repo_capabilities`."""
+    if capability_slug is not None:
+        rows = conn.execute(
+            f"""
+            SELECT {_REPO_COLUMNS} FROM repos r
+            JOIN repo_capabilities rc ON rc.repo_id = r.id
+            JOIN screening_results s ON s.repo_id = r.id
+            WHERE rc.capability_slug = ? AND s.status = 'sobrevivente'
+            ORDER BY r.id
+            """,
+            (capability_slug,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT {_REPO_COLUMNS} FROM repos r
+            JOIN screening_results s ON s.repo_id = r.id
+            WHERE s.status = 'sobrevivente'
+            ORDER BY r.id
+            """
+        ).fetchall()
+
+    result = []
+    for row in rows:
+        repo_id = row[0]
+        repo = RepoMetadata(*row[1:])
+        result.append((repo_id, repo, get_enriched_content(conn, repo_id)))
+    return result
+
+
 def get_enriched_content(conn: sqlite3.Connection, repo_id: int) -> EnrichedContent | None:
     row = conn.execute(
         """
@@ -394,3 +449,110 @@ def get_enriched_content(conn: sqlite3.Connection, repo_id: int) -> EnrichedCont
     if row is None:
         return None
     return EnrichedContent(*row)
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """Uma avaliação registrada (003-avaliacao, data-model.md). `evaluations` é append-only —
+    esta dataclass representa uma linha específica, não "o estado atual" de um par."""
+
+    decision: str
+    reason: str
+    tech_notes: str | None
+    business_notes: str | None
+    blockers: str | None
+    evaluated_at: str
+    expires_at: str | None
+    pushed_at_snapshot: str | None
+    archived_snapshot: bool | None
+    license_snapshot: str | None
+
+
+_EVALUATION_EXPIRY_DAYS = 90
+
+
+def save_evaluation(
+    conn: sqlite3.Connection,
+    repo_id: int,
+    capability_slug: str,
+    *,
+    decision: str,
+    reason: str,
+    tech_notes: str | None = None,
+    business_notes: str | None = None,
+    blockers: str | None = None,
+    pushed_at_snapshot: str | None = None,
+    archived_snapshot: bool | None = None,
+    license_snapshot: str | None = None,
+) -> None:
+    """Insere uma nova avaliação (nunca sobrescreve — histórico é o ponto, FR-009/Princípio V).
+    `expires_at` só é definido quando `decision == 'adotar'` (FR-008, CLAUDE.md §6: 90 dias)."""
+    if decision not in ("adotar", "observar", "rejeitar"):
+        raise ValueError(f"decision invalida: {decision!r}")
+    evaluated_at = _now_iso()
+    expires_at = None
+    if decision == "adotar":
+        expiry = datetime.now(UTC) + timedelta(days=_EVALUATION_EXPIRY_DAYS)
+        expires_at = expiry.strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute(
+        """
+        INSERT INTO evaluations (
+            repo_id, capability_slug, decision, reason, tech_notes, business_notes, blockers,
+            evaluated_at, expires_at, pushed_at_snapshot, archived_snapshot, license_snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            repo_id,
+            capability_slug,
+            decision,
+            reason,
+            tech_notes,
+            business_notes,
+            blockers,
+            evaluated_at,
+            expires_at,
+            pushed_at_snapshot,
+            archived_snapshot,
+            license_snapshot,
+        ),
+    )
+    conn.commit()
+
+
+def get_latest_evaluation(
+    conn: sqlite3.Connection, repo_id: int, capability_slug: str
+) -> Evaluation | None:
+    """Última avaliação (por `evaluated_at`) para este par — usada para decidir se FR-010 (pular
+    reavaliação) se aplica. `None` se o par nunca foi avaliado."""
+    row = conn.execute(
+        """
+        SELECT decision, reason, tech_notes, business_notes, blockers, evaluated_at, expires_at,
+               pushed_at_snapshot, archived_snapshot, license_snapshot
+        FROM evaluations
+        WHERE repo_id = ? AND capability_slug = ?
+        ORDER BY evaluated_at DESC, id DESC
+        LIMIT 1
+        """,
+        (repo_id, capability_slug),
+    ).fetchone()
+    if row is None:
+        return None
+    return Evaluation(*row)
+
+
+def get_calibration_context(
+    conn: sqlite3.Connection, capability_slug: str, limit: int = 10
+) -> list[tuple[str, str]]:
+    """Decisões e motivos das avaliações mais recentes já registradas **para a capacidade**,
+    entre repositórios diferentes (Princípio V) — distinto de `get_latest_evaluation`, que é por
+    repositório. Usado como contexto de calibração ao pontuar um novo candidato (FR-009)."""
+    rows = conn.execute(
+        """
+        SELECT decision, reason FROM evaluations
+        WHERE capability_slug = ?
+        ORDER BY evaluated_at DESC, id DESC
+        LIMIT ?
+        """,
+        (capability_slug, limit),
+    ).fetchall()
+    return [(row[0], row[1]) for row in rows]

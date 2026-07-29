@@ -203,7 +203,7 @@ CLAUDE.md              este documento — domínio, rubrica, regras
 .specify/              Spec Kit: templates, scripts, constituição, feature.json
 specs/<feature>/       spec.md · plan.md · tasks.md · research.md
                        data-model.md · contracts/ · quickstart.md
-.env.example           GITHUB_TOKEN, chave do provedor de LLM
+.env.example           GITHUB_TOKEN, GEMINI_API_KEY, OPENROUTER_API_KEY
 pyproject.toml
 src/radar/
   capabilities.py      mapa das 12 capacidades e termos de busca (fonte: §2)
@@ -213,8 +213,10 @@ src/radar/
   filters.py           heurísticas baratas (etapa 3)
   enrich.py            README, LICENSE, manifesto
   triage.py            CLI (`python -m radar.triage`) — etapas 3–4 (feature 002-triagem)
-  classify.py          LLM: repositório → capacidade
-  score.py             rubrica da seção 3
+  llm.py               cliente com fallback Gemini → OpenRouter (feature 003-avaliacao)
+  classify.py          LLM em lote: repositório → capacidade(s) + resumo (etapa 5)
+  score.py             rubrica — eixos técnico e de negócio (etapa 6; eixo zero é manual, §3.3)
+  evaluate.py          CLI (`python -m radar.evaluate`) — etapas 5–6 (feature 003-avaliacao)
   store.py             SQLite
   report.py            fichas .md + radar consolidado
 data/radar.db          fonte de verdade
@@ -279,7 +281,8 @@ enriched_content(repo_id, readme_present, readme_text,
                   manifest_filename, manifest_present, manifest_text, enriched_at)
 
 evaluations(id, repo_id, capability_slug, decision, reason,
-            tech_notes, business_notes, blockers, evaluated_at, expires_at)
+            tech_notes, business_notes, blockers, evaluated_at, expires_at,
+            pushed_at_snapshot, archived_snapshot, license_snapshot)
 ```
 
 `decision` ∈ `adotar` | `observar` | `rejeitar`. `collection_runs.status` ∈ `ok` | `falhou`. `screening_results.status` ∈ `sobrevivente` | `descartado`. Datas em **ISO-8601 UTC** (`2026-07-28T14:30:00Z`).
@@ -287,6 +290,10 @@ evaluations(id, repo_id, capability_slug, decision, reason,
 **`repo_capabilities`, `collection_runs` e `http_cache`** foram adicionadas durante a implementação da feature `001-coleta-github` (2026-07-28) — não estavam neste documento na primeira versão, que só previa `repos` e `evaluations`. Detalhe e motivo de cada uma em `specs/001-coleta-github/data-model.md`. Achado relevante sobre `http_cache` naquela feature: a Search API do GitHub não devolve `ETag` (`Cache-Control: no-cache`), então a tabela ficou **inerte** para chamadas de busca.
 
 **`screening_results` e `enriched_content`** foram adicionadas durante a implementação da feature `002-triagem` (2026-07-29) — detalhe e motivo em `specs/002-triagem/data-model.md`. Essa feature é justamente o endpoint futuro que a nota acima previa: `GET /repos/{owner}/{repo}` devolve `ETag`, então `http_cache` deixou de ser inerte — cache condicional funciona de verdade a partir daqui. `screening_results.reason` é um enum fechado em `snake_case`: `arquivado` | `sem_atividade_recente` | `licenca_incompativel` | `sem_readme` | `fork_sem_contribuicao_propria` (`NULL` quando `status = 'sobrevivente'`).
+
+**`evaluations` foi materializada em código durante a implementação da feature `003-avaliacao` (2026-07-29)** — a tabela já estava descrita neste documento desde a primeira versão, mas nenhuma feature anterior chegou a executar o `CREATE TABLE`. Ao contrário de `screening_results`/`enriched_content` (uma linha por `repo_id`, sobrescrita a cada reexecução), `evaluations` é **append-only**: `id` autoincremento, sem `UNIQUE (repo_id, capability_slug)` — cada (re)avaliação insere uma linha nova, nunca sobrescreve, para preservar o histórico que a calibração (Princípio V) precisa ler. Os três campos `*_snapshot` (novos em relação à descrição original) espelham o mesmo padrão de `screening_results` — comparados contra `repos` a cada execução para decidir se uma avaliação `observar`/`rejeitar` ainda está vigente ou precisa ser refeita (`adotar` usa `expires_at`, 90 dias, em vez de snapshot). Detalhe completo em `specs/003-avaliacao/data-model.md`.
+
+**Eixo zero (construir-ou-contratar, §3.3) permanece decisão manual do mantenedor, por capacidade** — `score.py` (feature `003-avaliacao`) aplica só os eixos técnico e de negócio por repositório; não há coluna nem tabela para o eixo zero, porque ele não é recalculado por repositório candidato.
 
 ### Ficha de repositório (`docs/repos/*.md`)
 
