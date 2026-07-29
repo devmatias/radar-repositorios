@@ -1,0 +1,26 @@
+# Segredos — nunca versionar (ver CLAUDE.md, seção 6)
+.env
+.env.local
+
+# Credenciais que o agente pode gravar em .claude/
+# (o restante de .claude/ é versionado de propósito: skills do spec-kit)
+.claude/settings.local.json
+.claude/.credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Base do radar: regenerável a partir da API.
+# O artefato versionado da curadoria é docs/, não o SQLite.
+data/
+
+# Cache local das respostas da API do GitHub
+.cache/

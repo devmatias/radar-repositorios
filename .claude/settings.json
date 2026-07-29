@@ -1,0 +1,16 @@
+{
+  "enabledPlugins": {
+    "ecc@ecc": false
+  },
+  "permissions": {
+    "allow": [
+      "Bash(curl -s https://api.github.com/*)",
+      "Bash(curl -sL https://api.github.com/*)",
+      "Bash(curl -s https://raw.githubusercontent.com/*)",
+      "Bash(curl -sL https://raw.githubusercontent.com/*)",
+      "WebFetch(domain:api.github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:github.com)"
+    ]
+  }
+}
