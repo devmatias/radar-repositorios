@@ -556,3 +556,58 @@ def get_calibration_context(
         (capability_slug, limit),
     ).fetchall()
     return [(row[0], row[1]) for row in rows]
+
+
+def get_current_evaluations(conn: sqlite3.Connection) -> list[tuple[int, str, Evaluation]]:
+    """Avaliação vigente (maior `evaluated_at`) para **todos** os pares (repo_id,
+    capability_slug) que já têm ao menos uma avaliação — distinto de `get_latest_evaluation`,
+    que resolve um par específico. Usado por 004-curadoria para saber o que publicar."""
+    # ROW_NUMBER(), nao MAX(evaluated_at)+JOIN: evaluated_at so tem precisao de segundo
+    # (_now_iso()), entao duas avaliacoes no mesmo segundo empatariam e o JOIN devolveria as
+    # duas -- ORDER BY evaluated_at DESC, id DESC desempata de forma deterministica (mesmo
+    # padrao ja usado em get_latest_evaluation).
+    rows = conn.execute(
+        """
+        SELECT repo_id, capability_slug, decision, reason, tech_notes, business_notes,
+               blockers, evaluated_at, expires_at, pushed_at_snapshot, archived_snapshot,
+               license_snapshot
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY repo_id, capability_slug
+                       ORDER BY evaluated_at DESC, id DESC
+                   ) AS rn
+            FROM evaluations
+        )
+        WHERE rn = 1
+        ORDER BY repo_id, capability_slug
+        """
+    ).fetchall()
+    return [(row[0], row[1], Evaluation(*row[2:])) for row in rows]
+
+
+@dataclass(frozen=True)
+class PublicationRepo:
+    """Campos de `repos` necessários para a ficha e o desempate de dedup (004-curadoria,
+    data-model.md) — inclui `collected_at`, que `RepoMetadata`/`_REPO_COLUMNS` excluem de
+    propósito (ver upsert_repo)."""
+
+    repo_id: int
+    owner: str
+    name: str
+    url: str
+    license_spdx: str | None
+    stars: int | None
+    pushed_at: str | None
+    collected_at: str
+
+
+def get_repo_for_publication(conn: sqlite3.Connection, repo_id: int) -> PublicationRepo:
+    row = conn.execute(
+        """
+        SELECT id, owner, name, url, license_spdx, stars, pushed_at, collected_at
+        FROM repos WHERE id = ?
+        """,
+        (repo_id,),
+    ).fetchone()
+    return PublicationRepo(*row)

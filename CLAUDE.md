@@ -217,12 +217,14 @@ src/radar/
   classify.py          LLM em lote: repositório → capacidade(s) + resumo (etapa 5)
   score.py             rubrica — eixos técnico e de negócio (etapa 6; eixo zero é manual, §3.3)
   evaluate.py          CLI (`python -m radar.evaluate`) — etapas 5–6 (feature 003-avaliacao)
+  dedupe.py            consolida forks confirmados, sinaliza duplicidade não verificável (etapa 7)
+  report.py            fichas .md + radar consolidado (etapas 8–9)
+  curate.py            CLI (`python -m radar.curate`) — etapas 7–9 (feature 004-curadoria)
   store.py             SQLite
-  report.py            fichas .md + radar consolidado
 data/radar.db          fonte de verdade
 docs/
-  radar.md             consolidado: capacidade → repositórios adotados
-  repos/<owner>__<name>.md
+  radar.md             consolidado: capacidade → repositórios adotados (gerado por 004-curadoria)
+  repos/<owner>__<name>.md   ficha por avaliação, gerada por 004-curadoria
 ```
 
 > **`specs/` ≠ `docs/`.** `specs/` é a especificação do que *nós* construímos (o radar). `docs/` é o **produto** do radar — as fichas dos repositórios avaliados. Não misturar.
