@@ -12,8 +12,14 @@ from datetime import UTC, datetime
 from dotenv import load_dotenv
 
 from radar.capabilities import CAPABILITIES_BY_SLUG
-from radar.classify import RepoCandidate, classify_batch
-from radar.llm import FallbackExhaustedError, LLMClient, MissingLLMKeyError
+from radar.classify import RepoCandidate, RepoClassification, candidate_content_size, classify_batch
+from radar.llm import (
+    MAX_BATCH_CHARS,
+    FallbackExhaustedError,
+    LLMClient,
+    MissingLLMKeyError,
+    chunk_by_size,
+)
 from radar.score import score_batch
 from radar.store import (
     connect,
@@ -94,15 +100,20 @@ def _run_capability_or_all(
 
     # Classificação sempre roda para os sobreviventes em escopo — FR-010 ("não reavaliar") se
     # aplica à decisão/score, não à classificação em si (mais barata, categorização).
-    try:
-        classifications = classify_batch(client, [c for c, _ in candidates.values()])
-    except FallbackExhaustedError:
-        for repo_id in candidates:
+    # Dividido em lotes menores (MAX_BATCH_CHARS): um lote com todos os sobreviventes de uma vez
+    # pode ultrapassar tanto a cota de entrada do Gemini quanto o contexto do fallback — achado ao
+    # rodar contra dados reais (llm.py, 2026-07-30). Falha isolada de um lote não derruba os
+    # demais — cada lote falho vira "pendente" só para seus próprios repositórios.
+    classifications: dict[int, RepoClassification] = {}
+    all_candidates = [c for c, _ in candidates.values()]
+    for chunk in chunk_by_size(all_candidates, candidate_content_size, MAX_BATCH_CHARS):
+        try:
+            classifications.update(classify_batch(client, chunk))
+        except FallbackExhaustedError:
             slug = capability_slug or "total"
-            outcomes.setdefault(slug, []).append("pendente")
-        return outcomes
+            outcomes.setdefault(slug, []).extend(["pendente"] * len(chunk))
 
-    to_score: list[tuple[RepoCandidate, str, object]] = []
+    to_score: list[tuple[RepoCandidate, str, RepoClassification]] = []
     calibration_cache: dict[str, list[tuple[str, str]]] = {}
     for repo_id, (candidate, repo) in candidates.items():
         classification = classifications.get(repo_id)
@@ -122,12 +133,20 @@ def _run_capability_or_all(
     if not to_score:
         return outcomes
 
-    try:
-        scores = score_batch(client, to_score, calibration_cache)
-    except FallbackExhaustedError:
-        for _candidate, cap, _classification in to_score:
-            outcomes.setdefault(cap, []).append("pendente")
-        return outcomes
+    # Mesmo raciocínio da classificação: divide em lotes para não ultrapassar o limite de
+    # contexto de nenhum dos dois provedores (llm.MAX_BATCH_CHARS). Um lote que falha
+    # simplesmente não contribui entradas a `scores` — o reconciliamento abaixo já trata
+    # qualquer par ausente como "pendente" (evita contar a mesma falha duas vezes).
+    def _score_item_size(item: tuple[RepoCandidate, str, RepoClassification]) -> int:
+        candidate, _cap, classification = item
+        return len(candidate.license_text or "") + len(classification.summary or "")
+
+    scores: dict[tuple[int, str], object] = {}
+    for chunk in chunk_by_size(to_score, _score_item_size, MAX_BATCH_CHARS):
+        try:
+            scores.update(score_batch(client, chunk, calibration_cache))
+        except FallbackExhaustedError:
+            pass
 
     for candidate, cap, _classification in to_score:
         result = scores.get((candidate.repo_id, cap))

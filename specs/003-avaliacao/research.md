@@ -134,6 +134,39 @@ externamente.
 
 Nenhum `NEEDS CLARIFICATION` remanescente.
 
+## Nota registrada durante operação real (2026-07-30): limite de tamanho de lote
+
+A pesquisa original (§1-2) verificou **taxa** de requisição (req/min, req/dia) mas nunca o
+**tamanho** máximo de uma requisição — lacuna que só apareceu ao rodar `radar.evaluate` contra os
+116 sobreviventes reais coletados em `001-coleta-github`/`002-triagem`. Um único lote com todos os
+sobreviventes de uma vez (README/LICENSE/manifesto completos de cada um) gerou um prompt de
+~863 mil tokens, que:
+
+- excedeu a cota de tokens de entrada do tier gratuito do Gemini (`gemini-3.5-flash-lite`:
+  250.000 tokens, erro `429 RESOURCE_EXHAUSTED`);
+- excedeu também o contexto do modelo de fallback no OpenRouter (`openai/gpt-oss-20b:free`:
+  131.072 tokens, erro `400` "maximum context length").
+
+Como os dois falharam, `FallbackExhaustedError` propagou para o lote inteiro — todos os 116
+repositórios ficaram `pendente` numa única execução, apesar de FR-003 (chamadas em lote) estar
+tecnicamente satisfeito (era, de fato, uma chamada só — só que grande demais para caber em
+qualquer um dos dois provedores).
+
+**Correção**: `llm.chunk_by_size` divide os candidatos em lotes menores por soma de caracteres de
+conteúdo de terceiros (`MAX_BATCH_CHARS = 150_000`, margem confortável abaixo dos dois limites
+acima), aplicado tanto à classificação (`classify_batch`) quanto ao scoring (`score_batch`) em
+`evaluate.py`. Uma falha de `FallbackExhaustedError` isolada a um lote agora marca só os
+repositórios daquele lote como `pendente`, sem derrubar os demais lotes da mesma execução — e como
+`save_evaluation` já commita por repositório avaliado com sucesso, reexecutar `radar.evaluate`
+depois só reprocessa o que ficou pendente (o resto já está `ja_avaliado`).
+
+Achado relacionado, mesma execução: sem restringir explicitamente o vocabulário de capacidades no
+prompt, o modelo devolveu texto livre em português (ex.: "Transcrição de Áudio (ASR)") em vez dos
+slugs de `capabilities.py` — FR-001 exige classificar "nas 12 capacidades de CLAUDE.md §2", que só
+é garantido se o prompt listar os slugs válidos explicitamente. Corrigido em `classify.py`
+(`_SYSTEM_INSTRUCTION` agora enumera os 12 slugs) com filtro defensivo em `classify_batch`
+(descarta qualquer slug fora de `CAPABILITIES_BY_SLUG` antes de devolver).
+
 ## Nota de contexto: decisão de provedor
 
 A escolha entre Gemini/OpenAI/Anthropic/OpenRouter não tinha default seguro — dependia de qual

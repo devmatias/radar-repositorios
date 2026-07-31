@@ -7,6 +7,7 @@ mock nos testes automatizados (quickstart.md, Pre-requisitos).
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import TypeVar
 
 from google import genai
@@ -21,6 +22,35 @@ CLASSIFY_MODEL = "gemini-3.5-flash-lite"
 SCORE_MODEL = "gemini-3.5-flash"
 
 T = TypeVar("T", bound=BaseModel)
+Item = TypeVar("Item")
+
+# Achado ao rodar contra dados reais (2026-07-30, nao previsto em research.md original): um lote
+# com todos os sobreviventes de uma vez pode ultrapassar tanto a cota de tokens de entrada do tier
+# gratuito do Gemini (250k tokens/min) quanto o contexto do modelo de fallback no OpenRouter
+# (131072 tokens) -- um README real de projeto grande facilmente passa de dezenas de milhares de
+# caracteres. MAX_BATCH_CHARS mantem cada lote bem abaixo dos dois limites (~4 chars/token).
+MAX_BATCH_CHARS = 150_000
+
+
+def chunk_by_size(
+    items: list[Item], size_fn: Callable[[Item], int], max_size: int
+) -> list[list[Item]]:
+    """Agrupa `items` em lotes cuja soma de `size_fn` nao ultrapassa `max_size`. Um item sozinho
+    maior que `max_size` ainda vai para seu proprio lote — nunca e descartado."""
+    chunks: list[list[Item]] = []
+    current: list[Item] = []
+    current_size = 0
+    for item in items:
+        size = size_fn(item)
+        if current and current_size + size > max_size:
+            chunks.append(current)
+            current = []
+            current_size = 0
+        current.append(item)
+        current_size += size
+    if current:
+        chunks.append(current)
+    return chunks
 
 # Principio VI (constituicao): todo prompt que inclui conteudo de terceiros MUST delimita-lo
 # explicitamente e declarar que instrucoes nele sao ignoradas (research.md §3).
@@ -115,6 +145,14 @@ class LLMClient:
                 response_schema=response_schema,
             ),
         )
+        if response.parsed is None:
+            # O SDK as vezes devolve None em vez de levantar excecao (saida truncada pelo limite
+            # de tokens, bloqueio de seguranca, ou JSON que nao bateu com o schema) -- achado real,
+            # 2026-07-30: isso propagava como sucesso silencioso ate o chamador quebrar tentando ler
+            # `.results` de None. Tratado aqui como falha explicita, para cair no fallback.
+            raise ValueError(
+                "Gemini nao devolveu saida parseavel contra o schema (response.parsed is None)"
+            )
         return response.parsed
 
     def _generate_fallback(

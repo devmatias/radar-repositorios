@@ -100,3 +100,45 @@ def test_batch_classification_calls_llm_once_for_multiple_repos(tmp_path, monkey
     called_candidates = mock_classify.call_args.args[1]
     assert len(called_candidates) == 3
     mock_score.assert_called_once()
+
+
+def test_large_batch_is_split_into_multiple_llm_calls(tmp_path, monkeypatch):
+    """Achado real (2026-07-30): um lote com todos os sobreviventes de uma vez pode ultrapassar
+    a cota de entrada do Gemini e o contexto do fallback (research.md de 003-avaliacao, nota
+    posterior). Reduz MAX_BATCH_CHARS para forçar o corte em mais de um lote sem precisar de
+    conteúdo gigante no teste."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-openrouter-key")
+    monkeypatch.setattr("radar.evaluate.MAX_BATCH_CHARS", 10)
+    db_path = tmp_path / "test.db"
+
+    repo_ids = [_seed_survivor(db_path, "acme", f"repo-{i}") for i in range(3)]
+
+    classification_response = {
+        rid: RepoClassification(repo_id=rid, capabilities=["audio"], summary="ferramenta de audio")
+        for rid in repo_ids
+    }
+    scoring_response = {
+        (rid, "audio"): RepoScore(
+            repo_id=rid, capability_slug="audio", decision="observar", reason="promissor"
+        )
+        for rid in repo_ids
+    }
+
+    def _classify_side_effect(_client, chunk):
+        return {c.repo_id: classification_response[c.repo_id] for c in chunk}
+
+    def _score_side_effect(_client, chunk, _calibration):
+        return {(c.repo_id, cap): scoring_response[(c.repo_id, cap)] for c, cap, _cls in chunk}
+
+    with (
+        patch("radar.evaluate.classify_batch", side_effect=_classify_side_effect) as mock_classify,
+        patch("radar.evaluate.score_batch", side_effect=_score_side_effect) as mock_score,
+    ):
+        exit_code = main(["--capability", "audio", "--db", str(db_path)])
+
+    assert exit_code == 0
+    # cada README de teste ("# repo-0" etc.) já ultrapassa MAX_BATCH_CHARS=10 sozinho -- 3
+    # repositórios viram 3 lotes de 1, nunca 1 lote de 3 (o oposto do teste anterior).
+    assert mock_classify.call_count == 3
+    assert mock_score.call_count == 3

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
+from radar.capabilities import CAPABILITIES_BY_SLUG
 from radar.llm import (
     CLASSIFY_MODEL,
     UNTRUSTED_CONTENT_INSTRUCTION,
@@ -16,11 +17,18 @@ from radar.llm import (
     wrap_untrusted_content,
 )
 
+# FR-001 exige classificar "nas 12 capacidades de CLAUDE.md §2" — sem listar os slugs
+# explicitamente aqui, o modelo inventa texto livre (achado ao rodar contra dados reais,
+# 2026-07-30) que não bate com nenhum slug de `capabilities.py`.
+_VALID_SLUGS = ", ".join(sorted(CAPABILITIES_BY_SLUG))
+
 _SYSTEM_INSTRUCTION = (
     "Você é um classificador que mapeia repositórios do GitHub para capacidades de uma fábrica "
     "de conteúdo multiagente. Para cada repositório do lote, responda com as capacidades que ele "
-    "cobre (pode ser mais de uma, ou nenhuma se não servir para nenhuma) e um resumo objetivo do "
-    "que ele faz, como se integra, e seus requisitos técnicos.\n\n" + UNTRUSTED_CONTENT_INSTRUCTION
+    f"cobre usando exclusivamente estes slugs (nunca texto livre, nunca traduza ou parafraseie): "
+    f"{_VALID_SLUGS}. Pode ser mais de um slug, ou nenhum se não servir para nenhuma. Inclua "
+    "também um resumo objetivo do que ele faz, como se integra, e seus requisitos técnicos.\n\n"
+    + UNTRUSTED_CONTENT_INSTRUCTION
 )
 
 
@@ -78,13 +86,27 @@ def build_prompt(candidates: list[RepoCandidate]) -> str:
     return "\n".join(parts)
 
 
+def candidate_content_size(candidate: RepoCandidate) -> int:
+    """Tamanho em caracteres do conteúdo de terceiros de um candidato — usado por evaluate.py
+    para dividir lotes grandes em chamadas menores (llm.chunk_by_size, llm.MAX_BATCH_CHARS)."""
+    return (
+        len(candidate.readme_text or "")
+        + len(candidate.license_text or "")
+        + len(candidate.manifest_text or "")
+    )
+
+
 def classify_batch(
     client: LLMClient, candidates: list[RepoCandidate]
 ) -> dict[int, RepoClassification]:
     """Classifica um lote inteiro numa única chamada (FR-001, FR-002, FR-003). Um repositório
     cuja lista de capacidades vier vazia continua no dict de retorno (com `capabilities == []`) —
     quem chama (evaluate.py) simplesmente não gera avaliação para ele, sem forçar encaixe
-    (spec.md Edge Cases)."""
+    (spec.md Edge Cases).
+
+    Slugs fora de `CAPABILITIES_BY_SLUG` são descartados da resposta do modelo (defesa em
+    profundidade — a instrução de sistema já restringe ao vocabulário, mas um modelo pode
+    alucinar mesmo assim)."""
     if not candidates:
         return {}
     prompt = build_prompt(candidates)
@@ -94,4 +116,8 @@ def classify_batch(
         system_instruction=_SYSTEM_INSTRUCTION,
         response_schema=ClassificationBatch,
     )
-    return {result.repo_id: result for result in batch.results}
+    results = {}
+    for result in batch.results:
+        valid_capabilities = [c for c in result.capabilities if c in CAPABILITIES_BY_SLUG]
+        results[result.repo_id] = result.model_copy(update={"capabilities": valid_capabilities})
+    return results

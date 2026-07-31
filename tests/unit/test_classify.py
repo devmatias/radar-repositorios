@@ -5,11 +5,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from radar.classify import _SYSTEM_INSTRUCTION as SYSTEM_INSTRUCTION
 from radar.classify import (
     ClassificationBatch,
     RepoCandidate,
     RepoClassification,
     build_prompt,
+    candidate_content_size,
     classify_batch,
 )
 
@@ -86,3 +88,41 @@ def test_classify_batch_keeps_repo_with_empty_capabilities():
     result = classify_batch(client, [_candidate(repo_id=1)])
 
     assert result[1].capabilities == []
+
+
+def test_system_instruction_lists_every_valid_slug():
+    """FR-001 exige classificar nas 12 capacidades de CLAUDE.md §2 — sem listar os slugs
+    explicitamente no prompt, o modelo tende a devolver texto livre (achado real, 2026-07-30)."""
+    for slug in ("pauta", "pesquisa", "roteiro", "audio", "video", "arte", "legenda",
+                 "publicacao", "metricas", "orquestracao", "observabilidade", "ativos"):
+        assert slug in SYSTEM_INSTRUCTION
+
+
+def test_classify_batch_drops_hallucinated_capability_slugs():
+    """Defesa em profundidade: mesmo se o modelo ignorar a instrução e devolver texto livre em
+    vez de um slug válido, classify_batch descarta em vez de propagar capacidade inexistente."""
+    client = MagicMock()
+    client.generate_structured.return_value = ClassificationBatch(
+        results=[
+            RepoClassification(
+                repo_id=1,
+                capabilities=["audio", "Transcrição de Áudio (ASR)", "nao-existe"],
+                summary="TTS toolkit",
+            )
+        ]
+    )
+    result = classify_batch(client, [_candidate(repo_id=1)])
+
+    assert result[1].capabilities == ["audio"]
+
+
+def test_candidate_content_size_sums_third_party_text_lengths():
+    candidate = _candidate(
+        readme_text="a" * 10, license_text="b" * 5, manifest_text="c" * 3, description="ignorado"
+    )
+    assert candidate_content_size(candidate) == 18
+
+
+def test_candidate_content_size_handles_absent_content():
+    candidate = _candidate(readme_text=None, license_text=None, manifest_text=None)
+    assert candidate_content_size(candidate) == 0
